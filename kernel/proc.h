@@ -82,6 +82,8 @@ struct trapframe {
 
 enum procstate { UNUSED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+#define SECCOMP_LOG_SIZE 32
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -89,6 +91,7 @@ struct proc {
   // p->lock must be held when using these:
   enum procstate state;        // Process state
   struct proc *parent;         // Parent process
+  int adopted;                 // Reparented children do not use init's fork quota
   void *chan;                  // If non-zero, sleeping on chan
   int killed;                  // If non-zero, have been killed
   int xstate;                  // Exit status to be returned to parent's wait
@@ -103,6 +106,11 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  uint64 seccomp_mask;         // Bit n permits syscall n
+  uint64 seccomp_log[SECCOMP_LOG_SIZE];
+  int log_count;
+  uint64 max_children;
+  int child_count;             // Direct children created but not yet reaped
 };
 
 extern struct proc proc[NPROC];

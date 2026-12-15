@@ -7,6 +7,39 @@
 #include "spinlock.h"
 #include "proc.h"
 
+enum { SECCOMP_SETMASK = 0, SECCOMP_MAXCHILD = 1 };
+
+uint64 sys_seccomp_ctl(void) {
+  int op;
+  uint64 arg;
+  struct proc *p = myproc();
+
+  if (argint(0, &op) < 0 || argaddr(1, &arg) < 0) return -1;
+  switch (op) {
+    case SECCOMP_SETMASK:
+      p->seccomp_mask = arg;
+      return 0;
+    case SECCOMP_MAXCHILD:
+      p->max_children = arg;
+      return 0;
+    default:
+      return -1;
+  }
+}
+
+uint64 sys_seccomp_getlog(void) {
+  uint64 buf, len;
+  int n;
+  struct proc *p = myproc();
+
+  if (argaddr(0, &buf) < 0 || argaddr(1, &len) < 0) return -1;
+  if (!len || copyin(p->pagetable, (char *)&n, len, sizeof(n)) < 0 || n < 0) return -1;
+  if (n > p->log_count) n = p->log_count;
+  if (n && (!buf || copyout(p->pagetable, buf, (char *)p->seccomp_log, n * sizeof(uint64)) < 0))
+    return -1;
+  return copyout(p->pagetable, len, (char *)&n, sizeof(n));
+}
+
 uint64 sys_exit(void) {
   int n;
   if (argint(0, &n) < 0) return -1;
