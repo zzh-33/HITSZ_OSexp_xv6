@@ -1,52 +1,168 @@
 #include "kernel/types.h"
+#include "kernel/fcntl.h"
 #include "user/user.h"
 
 #include "ai_student_impl.h"
 
+// 每个 worker 是独立进程。fork 后子进程用自己的 data 作读盘缓冲区，
+// 父进程只通过回复管道填充同一地址上的私有副本。
+static struct {
+  struct ai_session *owner;
+  int pid;
+  int send;
+  int receive;
+  int request;
+  enum { EMPTY, PENDING, READY, BROKEN } phase;
+  char data[AI_KV_FILE_BYTES];
+} slot;
+
+static int
+read_all(int fd, void *buf, int left)
+{
+  char *p = buf;
+  while(left > 0) {
+    int n = read(fd, p, left);
+    if(n <= 0)
+      return -1;
+    p += n;
+    left -= n;
+  }
+  return 0;
+}
+
+static int
+write_all(int fd, const void *buf, int left)
+{
+  const char *p = buf;
+  while(left > 0) {
+    int n = write(fd, p, left);
+    if(n <= 0)
+      return -1;
+    p += n;
+    left -= n;
+  }
+  return 0;
+}
+
+static int
+serve(struct ai_session *session, int commands, int replies)
+{
+  char name[AI_STREAM_NAME_LEN];
+  ai_student_kv_name(name, session->worker);
+  int fd = open(name, O_RDONLY);
+  if(fd < 0)
+    return -1;
+
+  int request, status = -1;
+  for(int next = 0; ; next++) {
+    if(read_all(commands, &request, sizeof(request)) < 0)
+      break;
+    if(request == -1) {
+      status = 0;
+      break;
+    }
+    if(request != next || next >= session->requests ||
+       read_all(fd, slot.data, sizeof(slot.data)) < 0 ||
+       write_all(replies, &request, sizeof(request)) < 0 ||
+       write_all(replies, slot.data, sizeof(slot.data)) < 0)
+      break;
+  }
+  close(fd);
+  return status;
+}
+
 int
 ai_student_prefetch_begin(struct ai_session *session)
 {
-  // TODO(LAB3-AI，选做)：建立固定小窗口的 KV 预取状态。
-  // 推荐使用轻量辅助进程提前读取下一条记录，让数据进入共享 buffer cache。
-  // 不允许扩大 NBUF，也不能跳过附加题二要求的真实恢复。
-  (void)session;
-  return -1;
+  int commands[2], replies[2];
+  if(slot.owner || pipe(commands) < 0)
+    return -1;
+  if(pipe(replies) < 0) {
+    close(commands[0]);
+    close(commands[1]);
+    return -1;
+  }
+
+  int pid = fork();
+  if(pid == 0) {
+    close(commands[1]);
+    close(replies[0]);
+    int status = serve(session, commands[0], replies[1]);
+    close(commands[0]);
+    close(replies[1]);
+    exit(status);
+  }
+  close(commands[0]);
+  close(replies[1]);
+  if(pid < 0) {
+    close(commands[1]);
+    close(replies[0]);
+    return -1;
+  }
+  slot.owner = session;
+  slot.pid = pid;
+  slot.send = commands[1];
+  slot.receive = replies[0];
+  slot.phase = EMPTY;
+  slot.request = 0;
+  return 0;
 }
 
 int
 ai_student_prefetch_next(struct ai_session *session, int request)
 {
-  // TODO(LAB3-AI，选做)：非阻塞地请求预取给定 request 的 KV 记录。
-  (void)session;
-  (void)request;
-  return -1;
+  if(slot.owner != session || slot.phase != EMPTY ||
+     request != slot.request || request < 0 || request >= session->requests)
+    return -1;
+  // 单槽保证前一条命令已被取走，此处只发送编号，不等待文件读取。
+  if(write_all(slot.send, &request, sizeof(request)) < 0) {
+    slot.phase = BROKEN;
+    return -1;
+  }
+  slot.phase = PENDING;
+  return 0;
 }
 
 int
 ai_student_prefetch_wait(struct ai_session *session, int request)
 {
-  // TODO(LAB3-AI，选做)：等待对应预取完成，且不得改变父 worker 的文件偏移。
-  (void)session;
-  (void)request;
-  return -1;
+  int reply;
+  if(slot.owner != session || slot.phase != PENDING || request != slot.request)
+    return -1;
+  if(read_all(slot.receive, &reply, sizeof(reply)) < 0 || reply != request ||
+     read_all(slot.receive, slot.data, sizeof(slot.data)) < 0) {
+    slot.phase = BROKEN;
+    return -1;
+  }
+  slot.phase = READY;
+  return 0;
 }
 
 int
 ai_student_prefetch_restore(struct ai_session *session, int request,
                             struct kv_entry *kv, struct ai_io *io)
 {
-  // TODO(LAB3-AI，选做)：把已由辅助进程从磁盘读取的完整记录交给父 worker。
-  // 这次恢复仍必须对应一次真实文件读取，并且只在完整交付后累计 KV 字节数。
-  (void)session;
-  (void)request;
-  (void)kv;
-  (void)io;
-  return -1;
+  if(slot.owner != session || slot.phase != READY || request != slot.request)
+    return -1;
+  memmove(kv, slot.data, sizeof(slot.data));
+  io->kv_read_bytes += sizeof(slot.data);
+  slot.request++;
+  slot.phase = EMPTY;
+  return 0;
 }
 
 void
 ai_student_prefetch_end(struct ai_session *session)
 {
-  // TODO(LAB3-AI，选做)：关闭管道、等待辅助进程并释放全部预取资源。
-  (void)session;
+  int stop = -1;
+  if(slot.owner != session)
+    return;
+  if(slot.phase == EMPTY || slot.phase == READY)
+    write_all(slot.send, &stop, sizeof(stop));
+  // 提前退出时先关读端，唤醒可能因回复管道已满而睡眠的子进程。
+  close(slot.receive);
+  close(slot.send);
+  if(slot.pid > 0)
+    wait(0);
+  memset(&slot, 0, sizeof(slot));
 }

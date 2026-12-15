@@ -4,9 +4,20 @@
 #include "ai_student_impl.h"
 
 // 完成对应任务并通过单项测试后，将标志改为 1。
-#define AI_MODEL_TASK_IMPLEMENTED 0
-#define AI_KV_TASK_IMPLEMENTED 0
-#define AI_PREFETCH_TASK_IMPLEMENTED 0
+#define AI_MODEL_TASK_IMPLEMENTED 1
+#define AI_KV_TASK_IMPLEMENTED 1
+#define AI_PREFETCH_TASK_IMPLEMENTED 1
+
+static void student_end(struct ai_session *);
+
+// workload 在预取出错时直接退出，须先回收辅助进程和临时文件。
+static int
+prefetch_result(struct ai_session *session, int result)
+{
+  if(result < 0)
+    student_end(session);
+  return result;
+}
 
 static int
 student_begin_common(struct ai_session *session, int worker, int requests,
@@ -42,7 +53,11 @@ static int
 student_load(struct ai_session *session, uint family, uint shard,
              char *block, struct ai_io *io)
 {
-  return ai_student_model_load(session, family, shard, block, io);
+  if(ai_student_model_load(session, family, shard, block, io) < 0) {
+    student_end(session);
+    return -1;
+  }
+  return 0;
 }
 
 static int
@@ -69,8 +84,8 @@ student_begin_kv_read(struct ai_session *session)
 {
   if(ai_student_kv_begin_read(session) < 0)
     return -1;
-  if(session->state[0] && ai_student_prefetch_begin(session) < 0)
-    return -1;
+  if(session->state[0])
+    return prefetch_result(session, ai_student_prefetch_begin(session));
   return 0;
 }
 
@@ -79,7 +94,7 @@ student_prefetch_next(struct ai_session *session, int request)
 {
   if(!session->state[0])
     return 0;
-  return ai_student_prefetch_next(session, request);
+  return prefetch_result(session, ai_student_prefetch_next(session, request));
 }
 
 static int
@@ -87,7 +102,7 @@ student_prefetch_wait(struct ai_session *session, int request)
 {
   if(!session->state[0])
     return 0;
-  return ai_student_prefetch_wait(session, request);
+  return prefetch_result(session, ai_student_prefetch_wait(session, request));
 }
 
 static int
@@ -95,7 +110,8 @@ student_restore_kv(struct ai_session *session, int request,
                    struct kv_entry *kv, struct ai_io *io)
 {
   if(session->state[0])
-    return ai_student_prefetch_restore(session, request, kv, io);
+    return prefetch_result(session,
+                           ai_student_prefetch_restore(session, request, kv, io));
   return ai_student_kv_restore(session, request, kv, io);
 }
 
