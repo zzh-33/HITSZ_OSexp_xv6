@@ -96,11 +96,11 @@ static struct proc *allocproc(void) {
 
 found:
   p->pid = allocpid();
-  p->seccomp_mask = ~0UL;
-  p->log_count = 0;
-  p->max_children = ~0UL;
-  p->child_count = 0;
-  p->adopted = 0;
+  p->seccomp_mask = ~0UL;   // 默认不限制syscall
+  p->log_count = 0;         // 初始化log_count为0
+  p->max_children = ~0UL;   // 默认不限制children
+  p->child_count = 0;       // 初始化child_count为0
+  p->adopted = 0;           // 默认新进程未被adopt
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -235,6 +235,7 @@ int fork(void) {
   struct proc *np;
   struct proc *p = myproc();
 
+  // 检查子进程数量是否超过限制
   if (p->child_count >= p->max_children) return -1;
 
   // Allocate process.
@@ -251,6 +252,8 @@ int fork(void) {
   np->sz = p->sz;
 
   np->parent = p;
+
+  // 子进程继承父进程的沙箱设置
   np->seccomp_mask = p->seccomp_mask;
   np->max_children = p->max_children;
 
@@ -269,7 +272,9 @@ int fork(void) {
 
   pid = np->pid;
 
+  // 创建成功，子进程数量加1
   p->child_count++;
+
   np->state = RUNNABLE;
 
   release(&np->lock);
@@ -411,7 +416,9 @@ int wait(uint64 addr, int flag) {
             release(&p->lock);
             return -1;
           }
+
           if (!np->adopted) p->child_count--;
+          
           freeproc(np);
           release(&np->lock);
           release(&p->lock);

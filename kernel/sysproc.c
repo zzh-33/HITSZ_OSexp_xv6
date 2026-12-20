@@ -33,10 +33,14 @@ uint64 sys_seccomp_getlog(void) {
   struct proc *p = myproc();
 
   if (argaddr(0, &buf) < 0 || argaddr(1, &len) < 0) return -1;
+
   if (!len || copyin(p->pagetable, (char *)&n, len, sizeof(n)) < 0 || n < 0) return -1;
+
   if (n > p->log_count) n = p->log_count;
+
   if (n && (!buf || copyout(p->pagetable, buf, (char *)p->seccomp_log, n * sizeof(uint64)) < 0))
     return -1;
+    
   return copyout(p->pagetable, len, (char *)&n, sizeof(n));
 }
 

@@ -109,16 +109,21 @@ void syscall(void) {
 
   num = p->trapframe->a7;
   if (num > 0 && num < NELEM(syscalls) && syscalls[num]) {
+
     // The two management calls remain usable even with an empty mask.
     if (num != SYS_seccomp_ctl && num != SYS_seccomp_getlog &&
         (p->seccomp_mask & (1UL << num)) == 0) {
+
       // Keep the most recent entries in chronological order.
       if (p->log_count == SECCOMP_LOG_SIZE) {
         p->log_count--;
         memmove(p->seccomp_log, p->seccomp_log + 1, p->log_count * sizeof(uint64));
       }
+
       p->seccomp_log[p->log_count++] = num;
+
       p->trapframe->a0 = -1;
+      
       return;
     }
     p->trapframe->a0 = syscalls[num]();

@@ -106,10 +106,14 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  // seccomp
   uint64 seccomp_mask;         // Bit n permits syscall n
-  uint64 seccomp_log[SECCOMP_LOG_SIZE];
-  int log_count;
-  uint64 max_children;
+
+  uint64 seccomp_log[SECCOMP_LOG_SIZE];// Log of syscalls num
+  int log_count;               // Number of entries in seccomp_log
+  
+  uint64 max_children;         // Maximum number of children allowed
   int child_count;             // Direct children created but not yet reaped
 };
 
